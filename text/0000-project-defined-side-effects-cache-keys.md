@@ -10,6 +10,8 @@ sideEffectsCache:
     env:
       - npm_config_runtime
       - npm_config_target
+      - npm_config_arch
+      - npm_config_disturl
     excludeNodeVersion: true
 ```
 
@@ -186,7 +188,7 @@ sideEffectsCache:
 
 ### The remote tier
 
-- The remote input key, `dependency-side-effects:v1:deps=<hash>[;patch=<hash>]`, leaves the host part out on purpose. [RFC 0007](./0007-shared-side-effects-cache.md#compatibility-tags-are-not-the-lookup-key) matches the platform through compatibility tags instead. When `key.env` lists a variable, pnpm appends `;env=<hash>`. An artifact built for one target is then never restored for another.
+- The remote input key, `dependency-side-effects:v1:deps=<hash>[;patch=<hash>]`, leaves the host part out on purpose. [RFC 0007](./0007-shared-side-effects-cache.md#compatibility-tags-are-not-the-lookup-key) matches the platform through compatibility tags instead. When `key.env` lists a variable, pnpm appends `;env=<hash>`. An artifact built under other values of the listed variables is then never restored. Two targets that differ in no listed variable still share artifacts, as they do in the local cache.
 - A compatibility tag carries the Node.js major, as in `pnpm:v1:linux-x64-node22-glibc2.44`, and a consumer matches on it. With `key.excludeNodeVersion: true`, pnpm publishes and presents a form without that dimension, `pnpm:v1:linux-x64-glibc2.44`, and likewise for the macOS and Windows forms. An artifact published in one form never matches a consumer that presents the other.
 - The forms without the Node.js dimension are an addition to the v1 vocabulary, which pnpm and pnpr share. pnpr needs a release that accepts them. Unresolved question 8 covers a pnpr that predates it.
 - The rest of the platform check at restore time still runs against the host.
