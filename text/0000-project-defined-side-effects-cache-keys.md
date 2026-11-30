@@ -95,12 +95,12 @@ sideEffectsCache:
 | `key.env` | Appends `;env=<hash>`, a hash of the listed names and their values. | Never merges builds that today's keys keep apart. A list that misses a build input keeps builds that differ in it under one entry, as today, so pnpm can restore the wrong one. A variable the build doesn't use costs extra builds. |
 | `key.excludeNodeVersion` | `true` leaves `node<major>` out of the host part. The default is `false`. | Can merge builds made for two Node.js majors. It can't merge builds for two platforms or architectures, which pnpm keeps detecting. |
 
-- pnpm reads each variable from the environment pnpm runs in, with the config's `extraEnv` applied over it. An install script receives the same value, except for `PATH`.
+- pnpm reads each variable from the environment pnpm runs in, with the config's `extraEnv` applied over it. An install script receives the same value. The exceptions are `PATH` and an unset `npm_config_node_gyp`, both described below.
 - The list can't name a variable whose value in a script comes from pnpm. pnpm [sets some variables for every script](https://github.com/pnpm/pnpm/blob/main/pnpm/docs/scripts.md#environment-variables), such as `NODE` and `npm_package_name`, and removes registry credentials. Such a name fails with an error that names the variable.
   - The value in pnpm's environment is not the one the script receives. With `NODE` listed, two installs under different Node.js executables can hash the same value.
   - The value the script receives differs by package, or is a path on the machine, which would give each machine its own entries.
   - A project that needs such an input in the key sets a variable of its own, as [Variables whose values need work](#variables-whose-values-need-work) shows: the Node.js version, for example, and not the path in `NODE`.
-  - `TMPDIR` is such a name: pnpm replaces it for a script unless `unsafePerm` is `true`. `npm_config_node_gyp` is not: pnpm fills it in only when the environment leaves it unset, so a project that sets it can list it.
+  - `TMPDIR` is such a name: pnpm replaces it for a script unless `unsafePerm` is `true`. `npm_config_node_gyp` is not: pnpm fills it in only when the environment leaves it unset, so a project that sets it can list it. When it is unset, the hash records it as unset and the script gets the `node-gyp` bundled with pnpm. Installs that leave it unset then share entries whichever pnpm supplied the copy, as they do today.
 - `PATH` can be listed. The hash covers the `PATH` of pnpm's environment with `extraEnv` applied. It doesn't cover the directories pnpm puts in front of it for a script, which differ by package.
 - An unset variable hashes differently from an empty one. The order of the list doesn't change the hash.
 - On Windows a name matches in any case, in the environment, in `extraEnv` and against the names pnpm rejects.
