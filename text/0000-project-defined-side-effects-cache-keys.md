@@ -10,7 +10,7 @@ sideEffectsCache:
   key: <digest of the build inputs>
 ```
 
-`engine` replaces the host part of the side-effects cache key, `<platform>;<arch>;node<major>`. pnpm hashes `key` and appends it to the key. pnpm doesn't interpret either value. Builds made for different targets then get their own cache entries and global virtual store slots in one store. A project whose builds target something other than the Node.js that runs pnpm can then keep the cache on. With neither field set, no key changes. Both fields are pnpm v12 only.
+`engine` replaces the host part of the side-effects cache key, `<platform>;<arch>;node<major>`. pnpm hashes `key` and appends it to the key. pnpm doesn't interpret either value. Builds made for different targets then get their own cache entries and global virtual store slots in one store. A project whose builds target something other than the Node.js that runs pnpm can then keep the cache on. So can a project whose toolchain is pinned outside pnpm, as a Nix shell pins it. With neither field set, no key changes. Both fields are pnpm v12 only.
 
 The configuration shape and the requirements follow the maintainer's reply in [discussion 16039](https://github.com/orgs/pnpm/discussions/16039#discussioncomment-19592074).
 
@@ -46,6 +46,29 @@ The workaround doesn't hold up:
 The runtime is not the only input. VS Code's Linux CI sets `CC`, `CXX`, `CFLAGS`, `CXXFLAGS` and `LDFLAGS` per target: sysroot compilers, libc++ and LTO flags for the Electron root, and other sysroot compilers for the server root. Other projects use toolchains pnpm can't anticipate. The values hold absolute paths of the workspace and the sysroot, so one toolchain gives different values on two machines. A new compiler or sysroot at the same path changes the build without changing any variable.
 
 pnpm can't pick these inputs or normalize them. The project can, at install time, from whatever its builds depend on.
+
+### A toolchain pinned by Nix
+
+A Nix development shell pins the compiler and the C library a project builds with. A commit that moves the shell to another nixpkgs revision can change both. A native module built in the shell records the store paths of those libraries in its run path. Nix users asked for builds made against the pinned libraries in [pnpm/pnpm#13639](https://github.com/pnpm/pnpm/pull/13639#issuecomment-7257119824).
+
+The key sees none of this. Two projects in two shells shared one store with the cache on, under pnpm 12.24.0. Both shells set `npm_config_build_from_source=true`, so `better-sqlite3` 11.8.1 compiles:
+
+| Shell | Toolchain | `pnpm install` |
+|---|---|---|
+| First | GCC 16.2.0, glibc 2.44, Node.js 22.23.3 | Ran the build, in 31 seconds. |
+| Second | GCC 14.2.1, glibc 2.40, Node.js 22.11.0 | Ran no install script, in 60 ms. Its `better_sqlite3.node` is the first shell's file, byte for byte. |
+
+Both installs compute `linux;x64;node22;format=2;deps=<hash>`. In the second project:
+
+- The file's run path names the first shell's glibc 2.44 and GCC 16.2.0 libraries, so the project doesn't run what its shell pins.
+- Node.js fails to load it: ``version `GLIBC_2.44' not found``, raised against the second shell's glibc 2.40.
+- Nix doesn't know that pnpm's store refers to those libraries. A garbage collection run from the second shell deleted both.
+
+With the shells in the other order the module loads, and only the run path shows that it came from the other toolchain.
+
+Such a project can list every native package in `sideEffectsCache.exclude`, which builds them again in every project, or turn the cache off.
+
+The build inputs are easy to name here. The shell sets `NIX_CC` to the store path of its compiler wrapper, `/nix/store/<hash>-gcc-wrapper-16.2.0` in the first shell. One toolchain has the same store path on every machine, and a changed toolchain has another one. [Setting `key` from a Nix shell](#setting-key-from-a-nix-shell) shows the configuration.
 
 ## Detailed Explanation
 
@@ -91,6 +114,25 @@ export const hooks = {
 ```
 
 A real hook removes machine-specific paths from the values first. It also has to cover the inputs no variable names. Examples are a compiler's `--version` output, a checksum of the sysroot, and a checksum of the headers if their download URL can serve new ones. A new compiler at the same path otherwise keeps the key, and pnpm restores the old compiler's build. Unresolved question 1 covers what this example does when the cache is off.
+
+### Setting `key` from a Nix shell
+
+A Nix shell needs no pnpmfile. `PNPM_CONFIG_SIDE_EFFECTS_CACHE` takes the object as JSON, and the shell exports it:
+
+```nix title="flake.nix"
+devShells.default = pkgs.mkShell {
+  packages = [ pkgs.nodejs pkgs.pnpm ];
+  shellHook = ''
+    export PNPM_CONFIG_SIDE_EFFECTS_CACHE="{\"key\":\"$NIX_CC\"}"
+  '';
+};
+```
+
+- `NIX_CC` covers the compiler, the C library and the linker, which the wrapper depends on. A project whose native modules link other libraries of the shell adds the variables that name them, such as `NIX_LDFLAGS`.
+- The value needs no normalizing, because a store path doesn't depend on the machine or the workspace.
+- Each toolchain gets its own cache entries and, under the global virtual store, its own slots. After a checkout that changes the shell, `pnpm install` restores the build made with that commit's toolchain, or builds it once.
+- pnpm restores a build only in a shell with the wrapper that built it. The libraries in the build's run path are in that wrapper's closure, so they are present whenever pnpm restores it.
+- An object from the environment is applied like a hook's result. The `exclude` and `remote` that `pnpm-workspace.yaml` declares stay, and unresolved question 1 covers `read` and `write`.
 
 ### The local cache key
 
@@ -172,6 +214,8 @@ sideEffectsCache:
 
 Values with absolute paths hash differently on two machines for one toolchain, and a toolchain change at the same path changes no variable. Normalizing them takes knowledge only the project has. An opaque string lets the hook do it.
 
+Neither objection applies to a Nix shell, whose variables hold store paths. It needs no list either, since the shell exports the value itself.
+
 ### Hashing node-gyp's variables by default
 
 pnpm could hash the well-known `npm_config_*` variables without any configuration. That would make Electron projects correct out of the box, but pnpm core would then name variables. The compiler variables matter as much and vary between projects, so a list in core is never complete. Adding a variable to it later would change the keys of every project that sets that variable.
@@ -214,6 +258,7 @@ All changes are in the pnpm v12 CLI, under `pnpm/` in pnpm/pnpm. pnpm v11 doesn'
 - `pnpm-graph-hasher`: unset fields give today's strings, `engine` replaces the prefix, and `key` appends one segment. The input key and a slot hash change only when a field is set, and a slot hash only for build-required packages.
 - `pnpm-config`: parsing, reset, the resolved form, the environment, and the map-form error.
 - An `updateConfig` hook that returns `key` reaches the config and leaves `read` and `write` as they were.
+- An object in `PNPM_CONFIG_SIDE_EFFECTS_CACHE` that holds only `key` reaches the config and leaves the `exclude` and `remote` of `pnpm-workspace.yaml` as they were.
 - The layout cache fingerprint changes when `key` changes. A reinstall with a new `key` after the layout cache is warm gets new slots.
 - CLI tests with two projects sharing one store:
   - Different values make the second install run the build script. Equal values restore the build.
@@ -223,7 +268,7 @@ All changes are in the pnpm v12 CLI, under `pnpm/` in pnpm/pnpm. pnpm v11 doesn'
   - A restored remote artifact lands in the local cache under the configured key.
 - Repeat-install drift for both fields.
 
-**Docs and release.** Sections for both fields in `pnpm/docs/settings/build.md`, with an `updateConfig` example and the warning about `engine`. A `pacquet` changeset with a minor bump, and a separate patch changeset for the `pnpm store status` fix.
+**Docs and release.** Sections for both fields in `pnpm/docs/settings/build.md`, with an `updateConfig` example and the warning about `engine`. A section on development shells in `pnpm/docs/nix.md`, with the export from [Setting `key` from a Nix shell](#setting-key-from-a-nix-shell). A `pacquet` changeset with a minor bump, and a separate patch changeset for the `pnpm store status` fix.
 
 The implementation is done when:
 
@@ -242,7 +287,7 @@ The implementation is done when:
 
 ## Unresolved Questions and Bikeshedding
 
-1. `read` and `write` in hook output. When `pnpm-workspace.yaml` sets `sideEffectsCache: false`, a hook sees `sideEffectsCache: false`, and the pattern `{ ...config.sideEffectsCache, key }` then returns `{ key }`. `apply_side_effects_cache` defaults a missing `read` and `write` to `true`, so the hook turns the cache back on. Proposal: in hook output, an omitted `read` or `write` keeps its current value.
+1. `read` and `write` in hook output. When `pnpm-workspace.yaml` sets `sideEffectsCache: false`, a hook sees `sideEffectsCache: false`, and the pattern `{ ...config.sideEffectsCache, key }` then returns `{ key }`. `apply_side_effects_cache` defaults a missing `read` and `write` to `true`, so the hook turns the cache back on. An object in `PNPM_CONFIG_SIDE_EFFECTS_CACHE` is applied by the same function, so a Nix shell that exports only `key` turns the cache back on too. Proposal: in hook output and in an object from the environment, an omitted `read` or `write` keeps its current value.
 2. `engine` and a package's own `node@runtime:` pin. The slot hash prefers a package's own pin over the install's engine. Proposal: a configured `engine` wins, since the project owns the value. The runtime dependency still changes `deps=`.
 3. Which slots get `key`. The maintainer's reply says "only of a built package". This RFC reads that as the build-required set, dependents included. Gating on the built package alone would let two targets share a dependent's slot whose links point at different builds.
 4. Empty strings. Proposal: reject them, so that a hook bug can't silently fall back to shared keys.
