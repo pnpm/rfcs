@@ -13,7 +13,7 @@ sideEffectsCache:
     node: false
 ```
 
-`env` lists environment variables. pnpm hashes their names and values, as an install script sees them, and appends the hash to the side-effects cache key. `host.node: false` leaves the Node.js major out of the key's host part, `<platform>;<arch>;node<major>`, for a project whose builds target another runtime. Builds made for different targets then get their own cache entries and global virtual store slots in one store. A project whose builds target something other than the Node.js that runs pnpm can then keep the cache on. So can a project whose toolchain is pinned outside pnpm, as a Nix shell pins it. With neither field set, no key changes. Both fields are pnpm v12 only.
+`env` lists environment variables. pnpm hashes their names and values and appends the hash to the side-effects cache key. `host.node: false` leaves the Node.js major out of the key's host part, `<platform>;<arch>;node<major>`, for a project whose builds target another runtime. Builds made for different targets then get their own cache entries and global virtual store slots in one store. A project whose builds target something other than the Node.js that runs pnpm can then keep the cache on. So can a project whose toolchain is pinned outside pnpm, as a Nix shell pins it. With neither field set, no key changes. Both fields are pnpm v12 only.
 
 The requirements follow the maintainer's reply in [discussion 16039](https://github.com/orgs/pnpm/discussions/16039#discussioncomment-19592074). That reply proposed two strings, `engine` and `key`. [An `engine` string](#an-engine-string) and [An opaque `key` string](#an-opaque-key-string) say why this RFC has `host.node` and `env` in their place.
 
@@ -93,11 +93,15 @@ sideEffectsCache:
 | `env` | Appends `;env=<hash>`, a hash of the listed names and their values. | Never merges builds that today's keys keep apart. A list that misses a build input keeps builds that differ in it under one entry, as today, so pnpm can restore the wrong one. A variable the build doesn't use costs extra builds. |
 | `host.node` | `false` leaves `node<major>` out of the host part. The default is `true`. | Can merge builds made for two Node.js majors. It can't merge builds for two platforms or architectures, which pnpm keeps detecting. |
 
-- pnpm reads each variable as an install script sees it: from the environment pnpm runs in, with the config's `extraEnv` applied over it.
+- pnpm reads each variable from the environment pnpm runs in, with the config's `extraEnv` applied over it. An install script receives the same value.
+- The list can't name a variable whose value in a script comes from pnpm. pnpm [sets some variables for every script](https://github.com/pnpm/pnpm/blob/main/pnpm/docs/scripts.md#environment-variables), such as `NODE` and `npm_package_name`, and removes registry credentials. Such a name fails with an error that names the variable. `PATH`, which pnpm only extends, can be listed.
+  - The value in pnpm's environment is not the one the script receives. With `NODE` listed, two installs under different Node.js executables can hash the same value.
+  - The value the script receives differs by package, or is a path on the machine, which would give each machine its own entries.
+  - A project that needs such an input in the key sets a variable of its own, as [Variables whose values need work](#variables-whose-values-need-work) shows: the Node.js version, for example, and not the path in `NODE`.
 - An unset variable hashes differently from an empty one. The order of the list doesn't change the hash.
 - pnpm hashes the values and never stores them, as it does for the `env` of a [`pnpm pipeline`](https://github.com/pnpm/pnpm/blob/main/pnpm/docs/cli/pipeline.md) task. Paths in them never reach the store index or a server.
 - pnpm doesn't interpret the names or the values.
-- A project that sets `host.node: false` lists the variables that name the runtime its builds target, as above. Without them, builds made under two Node.js majors share an entry. That is right only when every native module of the project is built against an interface that is stable across them, such as Node-API. The docs must say so.
+- A project that sets `host.node: false` lists the variables that name the runtime its builds target, as above. Without them, builds made under two Node.js majors share an entry. That is right only when every native module of the project is built against an interface that all of those majors provide. Node-API is one only up to a version: a module built for Node-API 10 does not load in Node.js 18, which stops at [Node-API 9](https://nodejs.org/docs/latest/api/n-api.html#node-api-version-matrix). The docs must say so.
 - `host` is a map so that other host values can be added. This RFC adds none. See [Dropping the platform or the architecture](#dropping-the-platform-or-the-architecture).
 - Both fields come from the same sources as `sideEffectsCache.exclude`: `pnpm-workspace.yaml`, the environment, and the result of an `updateConfig` hook.
 - `env` is a list and `host.node` is a boolean. Each can later take a map of package patterns, the patterns `exclude` uses, in place of the one value. The first implementation accepts the one value only. A map fails with an error that says the per-package form isn't supported yet. See [What this RFC does not do](#what-this-rfc-does-not-do).
@@ -287,7 +291,7 @@ All changes are in the pnpm v12 CLI, under `pnpm/` in pnpm/pnpm. pnpm v11 doesn'
 
 **Hashing** (`pnpm/crates/graph-hasher`). `calc_dep_state` takes the host part as today and an optional `env` hash. `calc_dep_state_input_key` takes an optional `env` hash, and so does `calc_graph_node_hash` for build-required packages. `engine_name` builds the host part without the Node.js major when `host.node` is `false`.
 
-**The `env` hash.** One function computes it after `updateConfig` has run, from the list, the process environment and `extraEnv`. `environment_components` in `pnpm/crates/cli/src/cli_args/pipeline/cache/inputs.rs` looks up a task's `env` the same way, and the two share that lookup.
+**The `env` hash.** One function computes it after `updateConfig` has run, from the list, the process environment and `extraEnv`. `environment_components` in `pnpm/crates/cli/src/cli_args/pipeline/cache/inputs.rs` looks up a task's `env` the same way, and the two share that lookup. The names pnpm sets or removes for a script are in `pnpm/crates/executor/src/make_env.rs`, and the check that rejects a listed name belongs next to them.
 
 **Host part resolution.** One function returns the host part, and `host.node: false` short-circuits the runtime pin, the Node.js detection and the deferred probe. Several paths compute the host part today, and each one has to use that result:
 
@@ -313,6 +317,7 @@ All changes are in the pnpm v12 CLI, under `pnpm/` in pnpm/pnpm. pnpm v11 doesn'
 - `pnpm-shared-artifact-protocol`: a tag without the Node.js dimension parses and ranks, and never matches a tag that has one.
 - The `env` hash: an unset variable differs from an empty one, the order of the list doesn't matter, and a value from `extraEnv` wins over the process environment.
 - A variable that an `updateConfig` hook adds to `extraEnv` takes part in the hash.
+- A list that names a variable pnpm sets for a script, or a registry credential, fails with an error that names it.
 - An `updateConfig` hook that returns `host` reaches the config and leaves `read` and `write` as they were.
 - An object in `PNPM_CONFIG_SIDE_EFFECTS_CACHE` that holds only `host` reaches the config and leaves the `exclude` and `remote` of `pnpm-workspace.yaml` as they were.
 - The layout cache fingerprint changes when a listed variable changes. A reinstall in the changed environment after the layout cache is warm gets new slots.
@@ -352,5 +357,6 @@ The implementation is done when:
 6. `pnpm dlx`. It loads the project's `pnpm-workspace.yaml` without the hooks, so a value set there can reach the tool's install. Proposal: `dlx` ignores both fields, since it installs a tool for the host and not for the project's target.
 7. The `--side-effects-cache` and `--no-side-effects-cache` flags. When either is on the command line, pnpm drops a hook's whole `sideEffectsCache` result, `host` and `env` included. A run with the flag then computes different global virtual store slots than a run without it. Proposal: the flags set only `read` and `write`, as they already leave a declared `remote` tier in place, and a hook's `host` and `env` still apply.
 8. A pnpr that predates the tags without the Node.js dimension. It rejects them as malformed. Proposal: pnpm treats that as a miss on restore and skips publication with a warning, so the install finishes without the remote tier.
-9. `host.node: false` without `env`. It is right for a project whose native modules all use Node-API, and wrong for one that forgot to name its target. Proposal: allow it, and have the docs say when it is right.
+9. `host.node: false` without `env`. It is right for a project whose native modules all target a Node-API version that every Node.js major the project is installed under provides, and wrong for one that forgot to name its target. Proposal: allow it, and have the docs say when it is right.
 10. The name `env`. It matches a `pnpm pipeline` task. Unlike `extraEnv`, it sets no variable.
+11. A listed variable that pnpm sets or removes for a script. Proposal: fail, as [The settings](#the-settings) describes. The alternative is to hash what pnpm's environment holds. A project that lists `NODE` then gets no error and no separation. An `updateConfig` hook can set `NODE` and a few of the others through `extraEnv`, and the script then receives the hook's value. The proposal rejects those names too, to keep the rule to one list.
