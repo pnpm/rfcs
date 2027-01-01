@@ -99,7 +99,7 @@ An invalid name in `dependencyTags` is an error. A named catalog whose name is n
 
 ### Selecting by tag
 
-The dependency part of a selector gains an optional `#<tag>`, after the name and before the group:
+The dependency part of a selector gains an optional `#<tag>`, after the name and before the dependency type:
 
 ```text
 <project>>[<name or glob>][#<tag>][:prod|:dev|:optional]
@@ -161,7 +161,7 @@ A `.>catalog:build` selector could match the dependencies that reference the `bu
 
 - Single-package projects would need catalogs only for grouping.
 - Grouping by purpose would compete with grouping by version. A dependency on `catalog:react18` could not also be in `build`.
-- `.>catalog:prod`, `.>catalog:dev`, and `.>catalog:optional` already select a package named `catalog` in that group. They would have to change meaning, because `prod` and `dev` are likely catalog names.
+- `.>catalog:prod`, `.>catalog:dev`, and `.>catalog:optional` already select a package named `catalog` of that dependency type. They would have to change meaning, because `prod` and `dev` are likely catalog names.
 
 ### Tags in `dependenciesMeta`
 
@@ -189,6 +189,7 @@ Leaving catalogs out would make every tag explicit. Workspaces that already grou
 
 - **No new feature.** A script such as `"install:build": "pnpm install --filter '.>:prod' --filter '.>vite'"` removes the duplication between workflows. It is enough for many single-package projects. In a workspace, one script would have to list the tools of every project.
 - **New dependency fields.** A `buildDependencies` field would need support from every tool that reads `package.json`, and a dependency would have only one group.
+- **`dependencyGroups` instead of `dependencyTags`.** "Group" is the familiar word from Python and Bundler, and "tag" can be mistaken for a dist-tag. But pnpm already has a [`python.groups`](https://github.com/pnpm/pnpm/blob/main/pnpm/docs/python.md#pythongroups) setting, which chooses what a plain install includes. Tags never affect a plain install. Parts of pnpm's documentation also call `dependencies`, `devDependencies`, and `optionalDependencies` dependency groups.
 - **`:build` instead of `#build`.** User-defined tags and the built-in `:prod` and `:dev` would share a namespace, so a keyword that pnpm adds later could collide with a tag.
 
 ## Implementation
@@ -197,7 +198,7 @@ The change is in the `pnpm/pnpm` repository:
 
 - **Setting:** read and validate `dependencyTags`.
 - **Selector parsing** (`cli_args/dependency_selector.rs`): parse `#<tag>`.
-- **Matching** (`direct_dependency_filter.rs`): the rule currently sees the group and the name of each direct dependency in the lockfile importer. It also needs the patterns of the selected tag and the recorded specifier, to recognize `catalog:<name>`.
+- **Matching** (`direct_dependency_filter.rs`): the rule currently sees the type and the name of each direct dependency in the lockfile importer. It also needs the patterns of the selected tag and the recorded specifier, to recognize `catalog:<name>`.
 - **`verifyDepsBeforeRun`:** detect that a change of `dependencyTags` affects a recorded selector.
 - **Documentation:** the filtering, catalogs, and settings pages.
 
@@ -212,5 +213,6 @@ Projects that do not use tag selectors are unaffected.
 
 - Is it surprising that a catalog used only for versions creates a tag?
 - Is there enough demand beyond what a script covers?
-- Are `dependencyTags` and `#` the right names?
+- Is the overlap with dist-tags confusing enough to prefer another name, such as `dependencyLabels`?
+- Is `#` the right separator?
 - Should `pnpm update` accept these selectors? [Allow filtering for catalogs](https://github.com/orgs/pnpm/discussions/15950) asks to leave a catalog out of an update. That needs dependency selectors in `pnpm update`, and a way to exclude with them. This RFC covers neither.
